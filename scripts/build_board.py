@@ -19,10 +19,12 @@ import html
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import urllib.parse
 import urllib.request
+import zlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -724,6 +726,154 @@ def find_screenshot_browser() -> str | None:
     return None
 
 
+def convert_to_kindle_gray_png(png_path: Path) -> None:
+    """Convert an 8-bit RGB/RGBA PNG into the grayscale format old Kindle eips expects.
+
+    The PW2-era eips decoder mishandles 24-bit RGB PNGs: it consumes each RGB
+    channel as a separate gray pixel, producing a horizontally zoomed/cropped
+    image. Color type 0 (8-bit grayscale) is the compatible output format.
+    """
+    data = png_path.read_bytes()
+    signature = b"\x89PNG\r\n\x1a\n"
+    if not data.startswith(signature):
+        raise RuntimeError(f"{png_path} 不是有效 PNG，无法转换为 Kindle 灰度图。")
+
+    pos = len(signature)
+    width = height = bit_depth = color_type = interlace = 0
+    idat = bytearray()
+
+    while pos + 12 <= len(data):
+        length = int.from_bytes(data[pos:pos + 4], "big")
+        chunk_type = data[pos + 4:pos + 8]
+        chunk_data = data[pos + 8:pos + 8 + length]
+        if len(chunk_data) != length:
+            raise RuntimeError("PNG 数据块不完整，无法转换为 Kindle 灰度图。")
+
+        if chunk_type == b"IHDR":
+            (
+                width,
+                height,
+                bit_depth,
+                color_type,
+                _compression,
+                _filter_method,
+                interlace,
+            ) = struct.unpack(">IIBBBBB", chunk_data)
+        elif chunk_type == b"IDAT":
+            idat.extend(chunk_data)
+        elif chunk_type == b"IEND":
+            break
+
+        pos += 12 + length
+
+    if width <= 0 or height <= 0:
+        raise RuntimeError("PNG 尺寸无效，无法转换为 Kindle 灰度图。")
+    if interlace != 0 or bit_depth != 8 or color_type not in (0, 2, 4, 6):
+        raise RuntimeError(
+            f"暂不支持将 bit_depth={bit_depth}, color_type={color_type}, "
+            f"interlace={interlace} 的 PNG 转为 Kindle 灰度图。"
+        )
+    if color_type == 0:
+        return
+
+    channels = {2: 3, 4: 2, 6: 4}[color_type]
+    stride = width * channels
+    raw = zlib.decompress(bytes(idat))
+    expected_size = height * (stride + 1)
+    if len(raw) < expected_size:
+        raise RuntimeError("PNG 解压后数据长度异常，无法转换为 Kindle 灰度图。")
+
+    def paeth(left: int, above: int, upper_left: int) -> int:
+        estimate = left + above - upper_left
+        dist_left = abs(estimate - left)
+        dist_above = abs(estimate - above)
+        dist_upper_left = abs(estimate - upper_left)
+        if dist_left <= dist_above and dist_left <= dist_upper_left:
+            return left
+        if dist_above <= dist_upper_left:
+            return above
+        return upper_left
+
+    pixels = bytearray()
+    previous = bytearray(stride)
+    offset = 0
+
+    for _y in range(height):
+        filter_type = raw[offset]
+        offset += 1
+        line = bytearray(raw[offset:offset + stride])
+        offset += stride
+
+        for i in range(stride):
+            left = line[i - channels] if i >= channels else 0
+            above = previous[i]
+            upper_left = previous[i - channels] if i >= channels else 0
+
+            if filter_type == 1:
+                line[i] = (line[i] + left) & 0xFF
+            elif filter_type == 2:
+                line[i] = (line[i] + above) & 0xFF
+            elif filter_type == 3:
+                line[i] = (line[i] + ((left + above) // 2)) & 0xFF
+            elif filter_type == 4:
+                line[i] = (line[i] + paeth(left, above, upper_left)) & 0xFF
+            elif filter_type != 0:
+                raise RuntimeError(f"遇到不支持的 PNG 过滤器类型：{filter_type}")
+
+        pixels.extend(line)
+        previous = line
+
+    gray_rows = bytearray()
+    for y in range(height):
+        gray_rows.append(0)  # 每行使用 PNG filter 0。
+        row_start = y * stride
+        for x in range(width):
+            i = row_start + x * channels
+
+            if color_type == 2:
+                red, green, blue = pixels[i], pixels[i + 1], pixels[i + 2]
+                alpha = 255
+            elif color_type == 6:
+                red, green, blue, alpha = (
+                    pixels[i],
+                    pixels[i + 1],
+                    pixels[i + 2],
+                    pixels[i + 3],
+                )
+            else:  # color_type == 4：灰度 + Alpha。
+                value = pixels[i]
+                alpha = pixels[i + 1]
+                red = green = blue = value
+
+            if alpha != 255:
+                # 截图背景为白色；将透明区域合成到白底，避免墨水屏出现黑块。
+                alpha_ratio = alpha / 255.0
+                red = round(red * alpha_ratio + 255 * (1 - alpha_ratio))
+                green = round(green * alpha_ratio + 255 * (1 - alpha_ratio))
+                blue = round(blue * alpha_ratio + 255 * (1 - alpha_ratio))
+
+            luminance = (299 * red + 587 * green + 114 * blue) // 1000
+            gray_rows.append(max(0, min(255, luminance)))
+
+    def png_chunk(chunk_type: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(chunk_type + payload) & 0xFFFFFFFF
+        return (
+            len(payload).to_bytes(4, "big")
+            + chunk_type
+            + payload
+            + crc.to_bytes(4, "big")
+        )
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 0, 0, 0, 0)
+    encoded = (
+        signature
+        + png_chunk(b"IHDR", ihdr)
+        + png_chunk(b"IDAT", zlib.compress(bytes(gray_rows), 9))
+        + png_chunk(b"IEND", b"")
+    )
+    png_path.write_bytes(encoded)
+
+
 def render_png(screen_html: Path, png_path: Path) -> None:
     ensure_linux_cjk_fonts()
     browser = find_screenshot_browser()
@@ -800,7 +950,8 @@ def main() -> int:
         screen_html = args.out.parent / "screen.html"
         screen_html.write_text(render_screen_html(sections, now), encoding="utf-8")
         render_png(screen_html, png_path)
-        print(f"已生成 Kindle 图片看板 {png_path}（{SCREEN_WIDTH}×{SCREEN_HEIGHT}）。")
+        convert_to_kindle_gray_png(png_path)
+        print(f"已生成 Kindle 灰度图片看板 {png_path}（{SCREEN_WIDTH}×{SCREEN_HEIGHT}）。")
 
     return 0
 
