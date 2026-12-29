@@ -1,6 +1,6 @@
 # Kindle 家庭学习看板
 
-飞书表单录入 → GitHub Actions 定时读取多维表格 → 生成墨水屏大字网页 → Kindle 浏览器访问。
+飞书表单录入 → GitHub Actions 定时读取多维表格 → 生成墨水屏网页和 758×1024 PNG → Kindle 浏览器或越狱图片看板展示。
 
 ```text
 手机飞书表单
@@ -9,9 +9,9 @@
    ↓ 每 10 分钟
 GitHub Actions + 飞书只读接口
    ↓
-静态 index.html 发布到 GitHub Pages
+index.html + board.png 发布到 GitHub Pages
    ↓
-Kindle Paperwhite 实验浏览器打开
+Kindle 浏览器打开网页，或 Kindle 端脚本定时拉取 board.png 全屏刷屏
 ```
 
 ## 一、飞书表格信息
@@ -35,11 +35,14 @@ lark-cli base +record-list --as user `
   --table-id $env:FEISHU_TABLE_ID `
   --format json --limit 200 | Out-File -Encoding utf8 seeds/latest-records.json
 
-# 2. 生成网页
-python scripts/build_board.py --cli-json seeds/latest-records.json --out site/index.html
+# 2. 生成网页和 Kindle 原生分辨率 PNG
+python scripts/build_board.py `
+  --cli-json seeds/latest-records.json `
+  --out site/index.html `
+  --png site/board.png
 ```
 
-直接双击 `site/index.html` 可在电脑浏览器预览。Kindle 建议宽度按 758px 设计。
+直接双击 `site/index.html` 可在电脑浏览器预览；`site/board.png` 是 758×1024 固定单屏图片，可直接复制到 Kindle 查看，也可供越狱后的自动刷新脚本下载。生成 PNG 需要本机安装 Chrome、Chromium 或 Edge；GitHub Actions 会自动准备浏览器和中文字体。
 
 ## 三、配置飞书只读应用（GitHub Actions 用）
 
@@ -97,14 +100,26 @@ python -m http.server 8000 --directory site
 
 Kindle 访问 `http://<电脑局域网IP>:8000/`（需与电脑同一 WiFi，电脑不能关机/睡眠）。
 
-## 六、日常使用
+## 六、PNG 全屏看板（越狱后的固定展示方案）
+
+GitHub Actions 成功后，除网页外还会发布：
+
+```text
+https://<用户名>.github.io/<仓库名>/board.png
+```
+
+这张图没有浏览器地址栏，适合配合 KUAL、`eips`/FBInk、`kindle-dash` 或自定义定时唤醒脚本使用。Kindle 端只负责下载并显示图片，不在 Kindle 上直接勾选作业；完成状态仍由家长在飞书表格或表单中更新。
+
+未越狱系统没有官方 kiosk 模式，不能可靠隐藏地址栏或锁定到单一网址。越狱、安装 KUAL/USBNetwork、屏蔽 OTA 和定时刷新脚本需要单独操作，操作前应备份 Kindle 文档并确认固件版本。
+
+## 七、日常使用
 
 - 手机飞书打开「手机快速提交」表单，粘贴微信群内容并提交。
 - 作业完成后，在飞书表格勾选「完成」，Kindle 上会显示删除线。
 - 重要通知可勾选「置顶」。
 - 展示时间窗口可通过环境变量调整：`GOOD_DAYS`（好词好句，默认 3 天）、`NOTICE_DAYS`（通知，默认 7 天）、`TODO_DAYS`（待完成，默认 30 天）。
 
-## 七、隐私注意
+## 八、隐私注意
 
 - 免费 GitHub Pages 的链接任何拿到地址的人都能访问，使用随机仓库名/地址，且不要填写孩子全名、学校、班级、老师联系方式等敏感信息。
 - `site/index.html` 和 `seeds/latest-records.json` 已在 `.gitignore` 中，避免把真实内容提交到公开仓库；页面由 Actions 在运行时生成。

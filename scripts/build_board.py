@@ -18,6 +18,8 @@ import argparse
 import html
 import json
 import os
+import shutil
+import subprocess
 import sys
 import urllib.parse
 import urllib.request
@@ -402,10 +404,374 @@ __CONTENT__
 """
 
 
+SCREEN_WIDTH = 758
+SCREEN_HEIGHT = 1024
+SCREEN_LIMITS = {
+    CATEGORY_NOTICE: 3,
+    CATEGORY_HOMEWORK: 5,
+    CATEGORY_TODO: 5,
+    CATEGORY_GOOD: 4,
+}
+
+SCREEN_TEMPLATE = """<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=758, initial-scale=1">
+<title>Kindle 学习看板</title>
+<style>
+  * { box-sizing: border-box; -webkit-text-size-adjust: 100%; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 758px;
+    height: 1024px;
+    background: #fff;
+    color: #000;
+    overflow: hidden;
+  }
+  #screen {
+    width: 758px;
+    height: 1024px;
+    padding: 24px 26px 18px 26px;
+    font-family: "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif;
+    font-size: 32px;
+    line-height: 1.28;
+    background: #fff;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  main { flex: 1 1 auto; min-height: 0; overflow: hidden; }
+  .header {
+    border-bottom: 5px solid #000;
+    padding-bottom: 12px;
+    margin-bottom: 12px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 18px;
+  }
+  h1 {
+    font-size: 1.48em;
+    line-height: 1;
+    margin: 0;
+    font-weight: 900;
+    letter-spacing: 0.04em;
+  }
+  .date-box { text-align: right; font-weight: 800; line-height: 1.15; }
+  .date-main { font-size: 0.82em; white-space: nowrap; }
+  .updated { font-size: 0.48em; color: #444; margin-top: 7px; white-space: nowrap; }
+  .section { margin-top: 13px; }
+  .section-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 0.86em;
+    line-height: 1.1;
+    font-weight: 900;
+    margin: 0 0 7px 0;
+    padding: 5px 9px 5px 12px;
+    border-left: 0.34em solid #000;
+    border-bottom: 3px solid #000;
+  }
+  .count { font-size: 0.72em; font-weight: 700; color: #333; }
+  .item { padding: 7px 0; border-bottom: 2px dashed #aaa; }
+  .item:last-child { border-bottom: none; }
+  .item.done .text { color: #777; text-decoration: line-through; }
+  .row { display: flex; align-items: flex-start; gap: 10px; }
+  .box {
+    flex: 0 0 auto;
+    width: 1.02em;
+    height: 1.02em;
+    border: 0.07em solid #000;
+    margin-top: 0.10em;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.82em;
+    font-weight: 900;
+    line-height: 1;
+  }
+  .box.checked { background: #000; color: #fff; }
+  .pin {
+    flex: 0 0 auto;
+    border: 2px solid #000;
+    font-size: 0.62em;
+    font-weight: 900;
+    line-height: 1.25;
+    padding: 0.08em 0.35em;
+    margin-top: 0.12em;
+  }
+  .text { flex: 1 1 auto; font-weight: 650; word-break: break-word; }
+  .meta {
+    margin-top: 2px;
+    margin-left: 1.42em;
+    font-size: 0.58em;
+    color: #555;
+    line-height: 1.25;
+  }
+  .more {
+    padding-top: 5px;
+    font-size: 0.62em;
+    color: #444;
+    font-weight: 700;
+  }
+  .empty {
+    margin-top: 210px;
+    text-align: center;
+    font-size: 1.05em;
+    line-height: 1.9;
+    font-weight: 700;
+  }
+  .footer {
+    margin-top: 12px;
+    border-top: 3px solid #000;
+    padding-top: 7px;
+    font-size: 0.56em;
+    color: #555;
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+  }
+</style>
+</head>
+<body>
+<div id="screen">
+  <header class="header">
+    <h1>孩子学习看板</h1>
+    <div class="date-box">
+      <div class="date-main">__DATE__</div>
+      <div class="updated">更新 __UPDATED__</div>
+    </div>
+  </header>
+  <main>
+__CONTENT__
+  </main>
+  <footer class="footer">
+    <span>飞书表单录入 · 定时自动刷新</span>
+    <span>__WEEKDAY__</span>
+  </footer>
+</div>
+<script>
+(function () {
+  function fit() {
+    var el = document.getElementById('screen');
+    var main = document.querySelector('main');
+    var size = 32;
+    el.style.fontSize = size + 'px';
+
+    function overflow() {
+      return main.scrollHeight > main.clientHeight + 2;
+    }
+
+    while (size < 42) {
+      size += 0.5;
+      el.style.fontSize = size + 'px';
+      if (overflow()) {
+        size -= 0.5;
+        el.style.fontSize = size + 'px';
+        break;
+      }
+    }
+
+    while (overflow() && size > 17) {
+      size -= 0.5;
+      el.style.fontSize = size + 'px';
+    }
+
+    document.body.setAttribute('data-ready', '1');
+  }
+  if (document.readyState === 'complete') fit();
+  else window.addEventListener('load', fit);
+})();
+</script>
+</body>
+</html>
+"""
+
+
+def render_screen_item(item: BoardItem, show_checkbox: bool) -> str:
+    classes = ["item"]
+    if item.done:
+        classes.append("done")
+
+    box = ""
+    if show_checkbox:
+        checked_class = " checked" if item.done else ""
+        mark = "✓" if item.done else ""
+        box = f'<span class="box{checked_class}">{mark}</span>'
+
+    pin = '<span class="pin">置顶</span>' if item.pinned else ""
+    text = html.escape(item.content).replace("\n", "<br>")
+
+    meta_parts = []
+    if item.author:
+        meta_parts.append(html.escape(item.author))
+    if item.time_label:
+        meta_parts.append(html.escape(item.time_label))
+    meta = '<div class="meta">{}</div>'.format(" · ".join(meta_parts)) if meta_parts else ""
+
+    return (
+        f'<div class="{" ".join(classes)}">'
+        f'<div class="row">{box}{pin}<span class="text">{text}</span></div>'
+        f'{meta}</div>'
+    )
+
+
+def render_screen_html(sections: list[tuple[str, list[BoardItem]]], now: datetime) -> str:
+    blocks = []
+    visible_count = 0
+
+    for title, rows in sections:
+        if not rows:
+            continue
+
+        limit = SCREEN_LIMITS.get(title, 4)
+        shown = rows[:limit]
+        hidden_count = len(rows) - len(shown)
+        show_checkbox = title in (CATEGORY_HOMEWORK, CATEGORY_TODO)
+
+        items_html = "\n".join(render_screen_item(item, show_checkbox) for item in shown)
+        more_html = ""
+        if hidden_count > 0:
+            more_html = f'<div class="more">还有 {hidden_count} 条未显示，请在飞书表格查看。</div>'
+
+        blocks.append(
+            f'<section class="section">'
+            f'<h2 class="section-title">{html.escape(title)}'
+            f'<span class="count">{len(rows)}</span></h2>'
+            f'{items_html}{more_html}</section>'
+        )
+        visible_count += len(shown)
+
+    if not blocks:
+        content = '<div class="empty">今天还没有内容<br>请从飞书表单添加作业或通知</div>'
+    else:
+        content = "\n".join(blocks)
+
+    weekday = WEEKDAYS[now.weekday()].replace("星期", "周")
+    date_text = f"{now.month}月{now.day}日 {weekday}"
+    updated_text = now.strftime("%H:%M")
+
+    return (
+        SCREEN_TEMPLATE
+        .replace("__DATE__", html.escape(date_text))
+        .replace("__WEEKDAY__", html.escape(weekday))
+        .replace("__UPDATED__", html.escape(updated_text))
+        .replace("__CONTENT__", content)
+    )
+
+
+def ensure_linux_cjk_fonts() -> None:
+    """GitHub runner 通常已有中文字体；缺失时尝试安装 Noto CJK。"""
+    if not sys.platform.startswith("linux"):
+        return
+
+    has_font = False
+    if shutil.which("fc-list"):
+        try:
+            output = subprocess.check_output(
+                ["fc-list", ":lang=zh"],
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=20,
+            )
+            has_font = bool(output.strip())
+        except (subprocess.SubprocessError, OSError):
+            has_font = False
+
+    if has_font:
+        return
+
+    apt_get = shutil.which("apt-get")
+    if not apt_get:
+        return
+
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        prefix: list[str] = []
+    elif shutil.which("sudo"):
+        prefix = ["sudo"]
+    else:
+        return
+
+    env = os.environ.copy()
+    env["DEBIAN_FRONTEND"] = "noninteractive"
+    subprocess.run(prefix + [apt_get, "update", "-qq"], check=False, env=env, timeout=180)
+    subprocess.run(
+        prefix + [apt_get, "install", "-y", "-qq", "fonts-noto-cjk"],
+        check=False,
+        env=env,
+        timeout=300,
+    )
+
+
+def find_screenshot_browser() -> str | None:
+    candidates = [
+        os.environ.get("CHROME_BIN", ""),
+        shutil.which("google-chrome"),
+        shutil.which("google-chrome-stable"),
+        shutil.which("chromium"),
+        shutil.which("chromium-browser"),
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    ]
+    for candidate in candidates:
+        if candidate and Path(candidate).exists():
+            return candidate
+    return None
+
+
+def render_png(screen_html: Path, png_path: Path) -> None:
+    ensure_linux_cjk_fonts()
+    browser = find_screenshot_browser()
+    if not browser:
+        raise RuntimeError("未找到 Chrome/Chromium/Edge，无法生成 PNG。")
+
+    png_path.parent.mkdir(parents=True, exist_ok=True)
+    if png_path.exists():
+        png_path.unlink()
+
+    base_args = [
+        browser,
+        "--disable-gpu",
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+        "--hide-scrollbars",
+        "--force-device-scale-factor=1",
+        f"--window-size={SCREEN_WIDTH},{SCREEN_HEIGHT}",
+        f"--screenshot={png_path.resolve()}",
+        screen_html.resolve().as_uri(),
+    ]
+
+    attempts = [
+        base_args[:1] + ["--headless=new"] + base_args[1:],
+        base_args[:1] + ["--headless"] + base_args[1:],
+    ]
+
+    last_error = ""
+    for command in attempts:
+        try:
+            result = subprocess.run(command, capture_output=True, text=True, timeout=90)
+        except subprocess.TimeoutExpired:
+            last_error = "浏览器截图超时"
+            continue
+
+        if png_path.exists() and png_path.stat().st_size > 1024:
+            return
+
+        last_error = (result.stderr or result.stdout or "截图文件未生成").strip()[-1200:]
+
+    raise RuntimeError(f"生成 {png_path} 失败：{last_error}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="渲染 Kindle 学习看板静态页")
     parser.add_argument("--cli-json", type=Path, help="lark-cli +record-list 导出的 JSON 文件")
     parser.add_argument("--out", type=Path, default=Path("site/index.html"), help="输出 HTML 路径")
+    parser.add_argument("--png", type=Path, default=None, help="同时输出 758×1024 PNG 看板图")
     args = parser.parse_args()
 
     if args.cli_json:
@@ -425,6 +791,17 @@ def main() -> int:
 
     visible = sum(len(rows) for _, rows in sections)
     print(f"已生成 {args.out}，有效记录 {len(items)} 条，当前展示 {visible} 条。")
+
+    png_path = args.png
+    if png_path is None and os.environ.get("GITHUB_ACTIONS") == "true":
+        png_path = args.out.parent / "board.png"
+
+    if png_path is not None:
+        screen_html = args.out.parent / "screen.html"
+        screen_html.write_text(render_screen_html(sections, now), encoding="utf-8")
+        render_png(screen_html, png_path)
+        print(f"已生成 Kindle 图片看板 {png_path}（{SCREEN_WIDTH}×{SCREEN_HEIGHT}）。")
+
     return 0
 
 
