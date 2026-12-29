@@ -222,11 +222,24 @@ def select_sections(items: list[BoardItem], now: datetime) -> list[tuple[str, li
     good_days = int(os.environ.get("GOOD_DAYS", "3"))
     notice_days = int(os.environ.get("NOTICE_DAYS", "7"))
     todo_days = int(os.environ.get("TODO_DAYS", "30"))
+    homework_days = int(os.environ.get("HOMEWORK_DAYS", "7"))
 
-    homework = [
-        x for x in items
-        if x.category == CATEGORY_HOMEWORK and x.dt is not None and x.dt.date() == today
-    ]
+    homework: list[BoardItem] = []
+    for x in items:
+        if x.category != CATEGORY_HOMEWORK:
+            continue
+        if x.done:
+            # 已完成作业只保留当天，避免历史完成项长期占据 Kindle 屏幕。
+            if x.dt is not None and x.dt.date() == today:
+                homework.append(x)
+        else:
+            # 未完成作业需要跨天保留；置顶项和未填日期项不按时间淘汰。
+            if (
+                x.pinned
+                or x.dt is None
+                or x.dt >= now - timedelta(days=homework_days)
+            ):
+                homework.append(x)
     homework.sort(key=lambda x: (x.done, _pinned_key(x), x.dt or now))
 
     todo = [
