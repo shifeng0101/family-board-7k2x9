@@ -1,0 +1,16 @@
+# 密钥与本地环境变量
+*.env
+feishu.env
+secrets/
+
+# Python
+__pycache__/
+*.pyc
+
+# 本地导出的真实飞书数据与生成页（公开仓库不要提交孩子内容）
+seeds/latest-records.json
+site/*
+!site/.gitkeep
+
+# 本地预览截图
+seeds/preview.png
